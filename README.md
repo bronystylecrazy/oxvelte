@@ -12,6 +12,96 @@ A Svelte linter written in Rust. Drop-in replacement for [eslint-plugin-svelte](
 
 > **This codebase was written mainly with LLM assistance.**
 
+## Personal fork: project-aware linting
+
+This branch extends the Rust CLI with optional Bun-based project analysis. The
+native Rust binary still works independently; the package launcher provides
+TypeScript, compiler and Oxc integration. No ESLint runtime is required by
+these new passes.
+
+### Build and use locally
+
+Prerequisites: Rust, Bun, and your Svelte project's existing `svelte`,
+`typescript`, `svelte2tsx`, and (for the Oxc pass) `oxlint` development tools.
+
+```sh
+bun install --frozen-lockfile
+bun run build:native
+bun test
+bun run pack:local
+```
+
+The final command creates a local tarball containing the Rust binary for the
+current OS/architecture. Install that tarball into a project with
+`bun add -D /absolute/path/to/bronystylecrazy-oxvelte-0.2.0-fork.1.tgz`.
+No registry publication is needed. Build a separate tarball on Linux for
+Linux CI. CI artifacts for supported platforms are built by the GitHub workflow.
+
+From the Svelte project root:
+
+```sh
+bunx oxvelte lint src --components-only --compiler --oxlint-config .oxlintrc.json
+bunx oxvelte lint src --typed-only
+bunx oxvelte lint src --components-only --fix
+```
+
+Keep ordinary `oxlint` on the project's JS/TS source and Svelte scripts. The
+new template pass transforms components with `svelte2tsx`; Oxc diagnostics
+are mapped back to their original spans. Unused variable checking uses the
+joint script/template scope. Structural rules (nesting, complexity, unused
+expressions, etc.) have a separate isolated-expression pass to avoid counting
+synthetic render wrappers. Script diagnostics other than unused variables
+should still come from ordinary oxlint.
+
+### Configuration
+
+The package launcher supports ordered per-file overrides and ignore patterns.
+For example:
+
+```json
+{
+  "rules": {
+    "svelte/no-at-html-tags": "error",
+    "svelte/no-unused-props": "error",
+    "svelte/no-navigation-without-resolve": "error",
+    "svelte/no-unused-svelte-ignore": "error"
+  },
+  "overrides": [
+    {
+      "files": ["src/lib/components/ui/**/*.svelte"],
+      "rules": { "svelte/no-navigation-without-resolve": "off" }
+    }
+  ],
+  "ignorePatterns": ["**/generated/**"]
+}
+```
+
+Use a dedicated config with the two typed rules disabled for the fast native
+lint pass, and enable them in the typed configuration. `--typed-only` reads a
+single TypeScript program for the selected project, including virtual Svelte
+components and Svelte modules, and checks the two type-sensitive rules. It
+can resolve imported route helpers through the actual `ResolvedPathname`
+type, rather than assuming particular function names.
+
+`--compiler` checks whether each Svelte warning ignore suppresses a real
+compiler diagnostic. `--deny-warnings` makes warnings fail CI.
+`--fix` applies an audited subset of native fixes, rejects invalid UTF-8 or
+overlapping spans, reparses each pass, and atomically replaces the file.
+Unverified fixes remain diagnostics rather than silently changing behavior.
+
+### Compatibility status
+
+This is a practical first implementation, not a claim of complete ESLint
+parity. The native engine still has upstream rule limitations. The project
+passes rely on Svelte 5 and the project's TypeScript configuration, and
+project-specific preprocessing and unusual source transformations may need
+additional adapters. Generated helper diagnostics are intentionally excluded;
+some lints whose meaning depends on the original Svelte AST or on an ESLint
+plugin's parser services cannot be mapped with Oxc. Type-aware props and
+navigation cover the common forms and still need wider fixture coverage.
+Keep the existing lint gate until its own valid/invalid regression corpus
+passes on both systems.
+
 ## Using with oxlint (recommended setup)
 
 The fastest way to lint a SvelteKit project is **oxlint + oxvelte** together. They handle different concerns with zero overlap:

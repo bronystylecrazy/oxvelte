@@ -30,6 +30,9 @@ enum Command {
         /// Auto-fix problems (where supported).
         #[arg(long)]
         fix: bool,
+        /// Treat any warning as a failed lint run.
+        #[arg(long)]
+        deny_warnings: bool,
         /// Output results as JSON.
         #[arg(long)]
         json: bool,
@@ -71,16 +74,25 @@ fn main() -> ExitCode {
             paths,
             config,
             all_rules,
-            fix: _,
+            fix,
+            deny_warnings,
             json,
             quiet,
-        } => cmd_lint(&paths, config.as_ref(), all_rules, json, quiet),
+        } => cmd_lint(
+            &paths,
+            config.as_ref(),
+            all_rules,
+            fix,
+            deny_warnings,
+            json,
+            quiet,
+        ),
         Command::Parse {
             file,
             pretty,
             format,
         } => cmd_parse(&file, pretty, &format),
-        Command::Check { paths } => cmd_lint(&paths, None, false, false, false),
+        Command::Check { paths } => cmd_lint(&paths, None, false, false, false, false, false),
         Command::Rules => cmd_rules(),
         Command::Migrate { file, write } => cmd_convert_config(&file, write),
     }
@@ -149,6 +161,8 @@ fn cmd_lint(
     paths: &[PathBuf],
     config_path: Option<&PathBuf>,
     all_rules: bool,
+    fix: bool,
+    deny_warnings: bool,
     json_output: bool,
     quiet: bool,
 ) -> ExitCode {
@@ -176,14 +190,7 @@ fn cmd_lint(
     let _ = &config_dir;
 
     #[allow(unused_mut)]
-    let mut lint = if all_rules {
-        linter::Linter::all()
-    } else {
-        linter::Linter::recommended()
-    };
-
-    // Drop rules disabled in config.
-    lint.remove_disabled_rules(&config);
+    let mut lint = linter::Linter::configured(&config, all_rules);
 
     // Load custom JS rules when the feature is enabled.
     #[cfg(feature = "custom-rules")]
@@ -195,7 +202,17 @@ fn cmd_lint(
         }
     }
 
-    let files = collect_lint_files(paths);
+    let files = match collect_lint_files(paths) {
+        Ok(files) if !files.is_empty() => files,
+        Ok(_) => {
+            eprintln!("No lintable files found");
+            return ExitCode::from(1);
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::from(1);
+        }
+    };
     let file_count = files.len();
     let use_color = !json_output && atty::is(atty::Stream::Stderr);
     let start = std::time::Instant::now();
@@ -203,39 +220,75 @@ fn cmd_lint(
     let mut file_results: Vec<FileResult> = files
         .par_iter()
         .filter_map(|path| {
-            let source = std::fs::read_to_string(path).ok()?;
+            let mut source = match std::fs::read_to_string(path) {
+                Ok(source) => source,
+                Err(err) => {
+                    return Some(failure_result(
+                        path,
+                        &format!("Could not read source: {err}"),
+                    ))
+                }
+            };
             let path_str = path.to_string_lossy();
             let is_svelte = path.extension().is_some_and(|e| e == "svelte");
             let is_svelte_module =
                 path_str.ends_with(".svelte.js") || path_str.ends_with(".svelte.ts");
-            let file_path_owned = path_str.to_string();
-            let diags = if is_svelte {
-                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let lint_source = |source: &str| {
+                if is_svelte {
                     let alloc = oxc::allocator::Allocator::default();
-                    let result = parser::parse(&source, &alloc);
-                    lint.lint_with_project_config_and_path(
+                    let result = parser::parse(source, &alloc);
+                    // A parser failure must not cause an apparently passing lint.
+                    if !result.errors.is_empty() {
+                        return Err(format!("Svelte parser failed: {}", result.errors[0]));
+                    }
+                    Ok(lint.lint_with_project_config_and_path(
                         &result.ast,
-                        &source,
+                        source,
                         &config,
-                        &file_path_owned,
-                    )
-                })) {
-                    Ok(d) => d,
-                    Err(_) => {
-                        eprintln!("oxvelte: internal error parsing {}", path.display());
-                        return None;
+                        &path_str,
+                    ))
+                } else if is_svelte_module {
+                    Ok(lint.lint_svelte_script_with_project_config_and_path(
+                        source,
+                        path_str.ends_with(".ts"),
+                        &config,
+                        &path_str,
+                    ))
+                } else {
+                    Ok(lint.lint_script_with_project_config_and_path(source, &config, &path_str))
+                }
+            };
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut diags = lint_source(&source)?;
+                if fix {
+                    let original = source.clone();
+                    let mut seen = std::collections::HashSet::new();
+                    seen.insert(original.clone());
+                    for _ in 0..10 {
+                        let Some(next) = linter::fixes::apply_safe_fixes(&source, &diags) else {
+                            break;
+                        };
+                        if !seen.insert(next.clone()) {
+                            break;
+                        }
+                        // Reparse before committing an edit; never write a broken component.
+                        let Ok(next_diags) = lint_source(&next) else {
+                            break;
+                        };
+                        source = next;
+                        diags = next_diags;
+                    }
+                    if source != original {
+                        write_fixes(path, &original, &source)
+                            .map_err(|err| format!("Could not write fixes: {err}"))?;
                     }
                 }
-            } else if is_svelte_module {
-                let is_ts = path_str.ends_with(".ts");
-                lint.lint_svelte_script_with_project_config_and_path(
-                    &source,
-                    is_ts,
-                    &config,
-                    &file_path_owned,
-                )
-            } else {
-                lint.lint_script_with_project_config_and_path(&source, &config, &file_path_owned)
+                Ok::<_, String>(diags)
+            }));
+            let diags = match result {
+                Ok(Ok(diags)) => diags,
+                Ok(Err(error)) => return Some(failure_result(path, &error)),
+                Err(_) => return Some(failure_result(path, "Internal linter error")),
             };
             if diags.is_empty() {
                 return None;
@@ -296,10 +349,17 @@ fn cmd_lint(
             "{}",
             serde_json::to_string_pretty(&json_results).unwrap_or_default()
         );
-    } else if !quiet {
+    } else {
+        if quiet {
+            for file in &mut file_results {
+                file.diagnostics
+                    .retain(|d| d.severity == DiagnosticSeverity::Error);
+            }
+            file_results.retain(|file| !file.diagnostics.is_empty());
+        }
         print_diagnostics(&file_results, use_color);
 
-        if total_diags > 0 {
+        if !quiet && total_diags > 0 {
             print_summary(
                 total_diags,
                 warning_count,
@@ -324,10 +384,45 @@ fn cmd_lint(
             );
         }
     }
-    if error_count > 0 {
+    if error_count > 0 || (deny_warnings && warning_count > 0) {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+fn write_fixes(path: &std::path::Path, original: &str, fixed: &str) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind, Write};
+    if std::fs::read_to_string(path)? != original {
+        return Err(Error::new(ErrorKind::Other, "File changed while linting"));
+    }
+    let mut temporary = tempfile::NamedTempFile::new_in(
+        path.parent().unwrap_or_else(|| std::path::Path::new(".")),
+    )?;
+    temporary
+        .as_file()
+        .set_permissions(std::fs::metadata(path)?.permissions())?;
+    temporary.write_all(fixed.as_bytes())?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(path).map_err(|err| err.error)?;
+    Ok(())
+}
+
+fn failure_result(path: &std::path::Path, message: &str) -> FileResult {
+    FileResult {
+        path: std::fs::canonicalize(path)
+            .unwrap_or_else(|_| path.to_path_buf())
+            .display()
+            .to_string(),
+        diagnostics: vec![FileDiagnostic {
+            line: 1,
+            col: 1,
+            end_line: 1,
+            end_col: 1,
+            message: message.to_string(),
+            rule_name: "svelte/system",
+            severity: DiagnosticSeverity::Error,
+        }],
     }
 }
 
@@ -743,24 +838,33 @@ fn offset_to_line_col(source: &str, offset: usize) -> (usize, usize) {
             line += 1;
             col = 1;
         } else {
-            col += 1;
+            col += ch.len_utf16();
         }
     }
     (line, col)
 }
 
-fn collect_lint_files(paths: &[PathBuf]) -> Vec<PathBuf> {
+fn collect_lint_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     let mut files = Vec::new();
     let extensions = ["svelte", "js", "ts", "mjs", "mts"];
     let mut stack: Vec<PathBuf> = paths.to_vec();
     while let Some(path) = stack.pop() {
-        if path.is_file() {
+        let metadata = std::fs::symlink_metadata(&path)
+            .map_err(|err| format!("Cannot read {}: {err}", path.display()))?;
+        if metadata.is_symlink() {
+            // Do not follow symlinked directories (including node_modules cycles).
+            continue;
+        }
+        if metadata.is_file() {
             if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
                 if extensions.contains(&ext) {
-                    files.push(path);
+                    files.push(
+                        std::fs::canonicalize(&path)
+                            .map_err(|err| format!("Cannot resolve {}: {err}", path.display()))?,
+                    );
                 }
             }
-        } else if path.is_dir() {
+        } else if metadata.is_dir() {
             let dirname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if matches!(
                 dirname,
@@ -768,12 +872,18 @@ fn collect_lint_files(paths: &[PathBuf]) -> Vec<PathBuf> {
             ) {
                 continue;
             }
-            if let Ok(entries) = std::fs::read_dir(&path) {
-                for entry in entries.flatten() {
-                    stack.push(entry.path());
-                }
+            for entry in std::fs::read_dir(&path)
+                .map_err(|err| format!("Cannot read directory {}: {err}", path.display()))?
+            {
+                stack.push(
+                    entry
+                        .map_err(|err| format!("Cannot read directory entry: {err}"))?
+                        .path(),
+                );
             }
         }
     }
-    files
+    files.sort();
+    files.dedup();
+    Ok(files)
 }

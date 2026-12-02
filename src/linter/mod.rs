@@ -1,5 +1,6 @@
 //! Svelte linter. Runs lint rules on a parsed `SvelteAst`.
 
+pub mod fixes;
 pub mod rules;
 
 use crate::ast::*;
@@ -217,6 +218,24 @@ impl Linter {
             has_script_rules,
         }
     }
+    /// Build the configured rule set, including explicitly enabled optional rules.
+    pub fn configured(config: &crate::config::OxvelteConfig, all: bool) -> Self {
+        let rules: Vec<_> = rules::all_rules()
+            .into_iter()
+            .filter(|r| {
+                config
+                    .rules
+                    .get(r.name())
+                    .map_or(all || r.is_recommended(), |entry| !entry.is_off())
+            })
+            .collect();
+        let has_script_rules = rules.iter().any(|r| r.applies_to_scripts());
+        Self {
+            rules,
+            has_script_rules,
+        }
+    }
+
     pub fn all() -> Self {
         let rules = rules::all_rules();
         let has_script_rules = rules.iter().any(|r| r.applies_to_scripts());

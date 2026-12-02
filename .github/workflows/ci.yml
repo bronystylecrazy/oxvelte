@@ -2,17 +2,32 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'feat/**']
   pull_request:
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  test-and-package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --lib
-      - run: cargo build --release
+      - uses: oven-sh/setup-bun@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo test --locked
+      - run: bun install --frozen-lockfile
+      - run: bun run build:native
+      - run: bun test
+      - run: bun pm pack
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oxvelte-${{ runner.os }}-${{ runner.arch }}
+          path: '*.tgz'
+          if-no-files-found: error

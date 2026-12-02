@@ -1,0 +1,51 @@
+{
+  "name": "@bronystylecrazy/oxvelte",
+  "version": "0.2.0-fork.1",
+  "private": true,
+  "description": "Personal oxvelte fork with optional project-aware Svelte analysis.",
+  "bin": {
+    "oxvelte": "./js/cli.mjs"
+  },
+  "files": [
+    "js/cli.mjs",
+    "js/config.mjs",
+    "js/project.mjs",
+    "js/template.mjs",
+    "js/typed.mjs",
+    "bin/",
+    "README.md",
+    "THIRD_PARTY_NOTICES"
+  ],
+  "type": "module",
+  "scripts": {
+    "build:native": "bun scripts/build-local.mjs",
+    "test": "bun test js",
+    "pack:local": "bun run build:native && bun pm pack"
+  },
+  "dependencies": {
+    "@jridgewell/trace-mapping": "^0.3.31",
+    "minimatch": "^10.2.0"
+  },
+  "devDependencies": {
+    "oxlint": "1.95.0",
+    "svelte": "5.57.2",
+    "svelte2tsx": "0.7.61",
+    "typescript": "6.0.3"
+  },
+  "peerDependencies": {
+    "svelte": ">=5",
+    "svelte2tsx": ">=0.7.61",
+    "typescript": ">=5"
+  },
+  "peerDependenciesMeta": {
+    "svelte": {
+      "optional": true
+    },
+    "svelte2tsx": {
+      "optional": true
+    },
+    "typescript": {
+      "optional": true
+    }
+  }
+}

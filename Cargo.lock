@@ -1697,6 +1697,7 @@ dependencies = [
  "selectors",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
 ]
 

@@ -43,3 +43,7 @@ CLAUDE.md
 
 docs/rules
 vendors/
+
+/node_modules/
+/bin/
+/*.tgz
