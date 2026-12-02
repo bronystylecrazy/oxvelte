@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { runLint } from "./cli.mjs";
 import { createComponent, projectDependencies } from "./project.mjs";
 import { collectFiles, effectiveConfig } from "./config.mjs";
+import { groupMissing, missingChanged } from "./cache.mjs";
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
 let cwd;
@@ -24,7 +25,7 @@ const write = (name, text) => {
 };
 
 beforeAll(() => {
-  cwd = fs.mkdtempSync(path.join(os.tmpdir(), "oxvelte-test-"));
+  cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "oxvelte-test-")));
   fs.symlinkSync(path.join(repo, "node_modules"), path.join(cwd, "node_modules"), "dir");
   write("package.json", JSON.stringify({ type: "module", devDependencies: { svelte: "^5.0.0" } }));
   write(
@@ -256,5 +257,131 @@ describe("native CLI", () => {
       encoding: "utf8",
     });
     expect(JSON.parse(run.stdout).some((d) => d.rule === "svelte/button-has-type")).toBe(true);
+  });
+});
+
+describe("content-addressed diagnostics cache", () => {
+  const cacheOptions = () => ({ cache: true, "cache-location": ".oxvelte-cache" });
+  test("warm result is reused, and same-timestamp edits invalidate it", () => {
+    const file = write("src/cache-native.svelte", "<p>Clean</p>");
+    const options = { ...cacheOptions(), paths: ["src/cache-native.svelte"] };
+    expect(runLint(options, cwd)).toHaveLength(0);
+    const dir = path.join(cwd, ".oxvelte-cache");
+    const record = fs
+      .readdirSync(dir)
+      .filter((f) => f.endsWith(".json"))
+      .map((f) => path.join(dir, f))[0];
+    const before = fs.statSync(record).ino;
+    expect(runLint(options, cwd)).toHaveLength(0);
+    expect(fs.statSync(record).ino).toBe(before); // no atomic rewrite on a hit
+    const stamp = fs.statSync(file);
+    fs.writeFileSync(file, "<p>{'Bad'}</p>");
+    fs.utimesSync(file, stamp.atime, stamp.mtime);
+    expect(runLint(options, cwd).some((d) => d.rule === "svelte/no-useless-mustaches")).toBe(true);
+  });
+
+  test("fix always bypasses cached diagnostics", () => {
+    const file = write("src/cache-fix.svelte", "<p>{'Hello'}</p>");
+    const options = { ...cacheOptions(), paths: ["src/cache-fix.svelte"] };
+    expect(runLint(options, cwd).some((d) => d.rule === "svelte/no-useless-mustaches")).toBe(true);
+    expect(runLint({ ...options, fix: true }, cwd)).toHaveLength(0);
+    expect(fs.readFileSync(file, "utf8")).toBe("<p>Hello</p>");
+    expect(runLint(options, cwd)).toHaveLength(0);
+  });
+
+  test("typed results invalidate on external dependency content and reuse unchanged transforms", () => {
+    const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "oxvelte-external-")));
+    try {
+      const helper = path.join(outside, "helper.ts");
+      fs.writeFileSync(
+        helper,
+        `import type { ResolvedPathname } from '$app/types';
+export function destination(): ResolvedPathname { return '' as ResolvedPathname; }`,
+      );
+      const relative = path.relative(path.join(cwd, "src"), helper).replace(/\.ts$/, ".js");
+      write(
+        "src/cache-typed.svelte",
+        `<script lang="ts">import { destination } from '${relative}';</script><a href={destination()}>Go</a>`,
+      );
+      const options = {
+        ...cacheOptions(),
+        "typed-only": true,
+        typed: true,
+        paths: ["src/cache-typed.svelte"],
+      };
+      expect(runLint(options, cwd)).toHaveLength(0);
+      expect(runLint(options, cwd)).toHaveLength(0);
+      const transformDir = path.join(cwd, ".oxvelte-cache", "transforms");
+      const artifacts = fs
+        .readdirSync(transformDir)
+        .filter((f) => f.endsWith(".json"))
+        .map((f) => path.join(transformDir, f));
+      expect(artifacts.length).toBeGreaterThan(0);
+      const inodes = new Map(artifacts.map((f) => [f, fs.statSync(f).ino]));
+      fs.writeFileSync(helper, `export function destination(): string { return '/record'; }`);
+      expect(
+        runLint(options, cwd).some((d) => d.rule === "svelte/no-navigation-without-resolve"),
+      ).toBe(true);
+      expect(artifacts.every((f) => fs.statSync(f).ino === inodes.get(f))).toBe(true);
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  test("changing a rule configuration invalidates a warm cache", () => {
+    write("src/cache-config.svelte", "<p>{'Hello'}</p>");
+    const config = write(
+      "cache-rules.json",
+      JSON.stringify({ rules: { "svelte/no-useless-mustaches": "off" } }),
+    );
+    const options = { ...cacheOptions(), config, paths: ["src/cache-config.svelte"] };
+    expect(runLint(options, cwd)).toHaveLength(0);
+    expect(runLint(options, cwd)).toHaveLength(0);
+    fs.writeFileSync(config, JSON.stringify({ rules: { "svelte/no-useless-mustaches": "error" } }));
+    expect(runLint(options, cwd).some((d) => d.rule === "svelte/no-useless-mustaches")).toBe(true);
+  });
+
+  test("a previously unresolved external import cannot remain cached", () => {
+    const outside = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "oxvelte-external-new-")),
+    );
+    try {
+      const helper = path.join(outside, "new-dir", "helper.ts");
+      const relative = path.relative(path.join(cwd, "src"), helper).replace(/\.ts$/, ".js");
+      write(
+        "src/cache-missing.svelte",
+        `<script lang="ts">import { destination } from '${relative}';</script><a href={destination()}>Go</a>`,
+      );
+      const options = {
+        ...cacheOptions(),
+        "typed-only": true,
+        typed: true,
+        paths: ["src/cache-missing.svelte"],
+      };
+      expect(
+        runLint(options, cwd).some((d) => d.rule === "svelte/no-navigation-without-resolve"),
+      ).toBe(true);
+      expect(
+        runLint(options, cwd).some((d) => d.rule === "svelte/no-navigation-without-resolve"),
+      ).toBe(true);
+      fs.mkdirSync(path.dirname(helper), { recursive: true });
+      fs.writeFileSync(
+        helper,
+        `import type { ResolvedPathname } from '$app/types'; export function destination(): ResolvedPathname { return '' as ResolvedPathname; }`,
+      );
+      expect(runLint(options, cwd)).toHaveLength(0);
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  test("missing resolution paths compress and invalidate when the missing ancestor appears", () => {
+    const parent = path.join(cwd, "new-dependency-dir");
+    const paths = [path.join(parent, "one.ts"), path.join(parent, "nested", "two.ts")];
+    const groups = groupMissing(paths);
+    expect(groups).toEqual([[cwd, ["new-dependency-dir"]]]);
+    expect(missingChanged(groups)).toBe(false);
+    fs.mkdirSync(parent);
+    expect(missingChanged(groups)).toBe(true);
   });
 });

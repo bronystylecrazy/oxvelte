@@ -4,7 +4,8 @@ import path from "node:path";
 import os from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { collectFiles, effectiveConfig, readConfig, severity } from "./config.mjs";
+import { collectFiles, effectiveConfig, readConfig } from "./config.mjs";
+import { prepareCache } from "./cache.mjs";
 import { createComponent, createProject, diagnostic, projectDependencies } from "./project.mjs";
 import { typedDiagnostics } from "./typed.mjs";
 import { compilerDiagnostics, suppressed, templateDiagnostics } from "./template.mjs";
@@ -28,6 +29,10 @@ function help() {
   --json                  Emit machine-readable diagnostics
   --quiet                 Show errors only
   --deny-warnings         Treat warnings as failures
+  --cache                 Reuse diagnostics for an unchanged project (content hashed)
+  --cache-location <dir>  Cache directory (default node_modules/.cache/oxvelte)
+  --cache-dependency <p>  Additional external input to include in the cache key (repeatable)
+  --cache-debug           Report cache hits/misses on stderr
 
 Other commands (parse, rules, migrate, check) go directly to the native binary.
 Build it locally using bun run build:native, or point OXVELTE_NATIVE at a binary.`);
@@ -35,7 +40,13 @@ Build it locally using bun run build:native, or point OXVELTE_NATIVE at a binary
 
 function parseArgs(argv) {
   const options = { paths: [] };
-  const valued = new Set(["config", "tsconfig", "oxlint-config"]);
+  const valued = new Set([
+    "config",
+    "tsconfig",
+    "oxlint-config",
+    "cache-location",
+    "cache-dependency",
+  ]);
   const flags = new Set([
     "typed",
     "typed-only",
@@ -46,6 +57,8 @@ function parseArgs(argv) {
     "json",
     "quiet",
     "deny-warnings",
+    "cache",
+    "cache-debug",
   ]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -65,7 +78,8 @@ function parseArgs(argv) {
     if (valued.has(key)) {
       const value = rest.length ? rest.join("=") : argv[++i];
       if (!value || value.startsWith("--")) throw new Error("Missing value for --" + key);
-      options[key] = value;
+      if (key === "cache-dependency") (options[key] ??= []).push(value);
+      else options[key] = value;
     } else if (flags.has(key) && !rest.length) options[key] = true;
     else throw new Error("Unknown option: " + a);
   }
@@ -142,6 +156,10 @@ export function runLint(options, cwd = process.cwd()) {
   );
   if (options["components-only"]) files = files.filter((f) => f.endsWith(".svelte"));
   if (!files.length) throw new Error("No Svelte files selected.");
+  const cache = prepareCache(cwd, root, binary, files, options);
+  if (cache?.hit) return cache.hit;
+  let dependencies = [],
+    missing = [];
   const getConfig = (file) => {
     const found = effectiveConfig(config, file, configRoot);
     if (options.typed) {
@@ -160,15 +178,19 @@ export function runLint(options, cwd = process.cwd()) {
     let components,
       failures = [];
     if (options.typed) {
-      const project = createProject(cwd, files, deps, options.tsconfig);
+      const project = createProject(cwd, files, deps, options.tsconfig, cache?.transforms);
       components = [...project.components.values()].filter((c) => files.includes(c.file));
       failures = project.failures;
+      dependencies = [...project.dependencyFiles];
+      missing = [...project.missingFiles];
       results.push(...typedDiagnostics(project, files, getConfig));
     } else {
       components = [];
       for (const file of files.filter((f) => f.endsWith(".svelte"))) {
         try {
-          components.push(createComponent(file, fs.readFileSync(file, "utf8"), deps));
+          components.push(
+            createComponent(file, fs.readFileSync(file, "utf8"), deps, cache?.transforms),
+          );
         } catch (error) {
           failures.push({ file, error });
         }
@@ -199,7 +221,7 @@ export function runLint(options, cwd = process.cwd()) {
     }
   }
   const seen = new Set();
-  return results
+  const diagnostics = results
     .sort(
       (a, b) =>
         a.file.localeCompare(b.file) ||
@@ -213,6 +235,10 @@ export function runLint(options, cwd = process.cwd()) {
       seen.add(key);
       return true;
     });
+  // Do not cache tool/system failures; retry the failed analysis next time.
+  if (!diagnostics.some((d) => d.rule === "svelte/system"))
+    cache?.save(diagnostics, dependencies, missing);
+  return diagnostics;
 }
 
 function main(argv) {

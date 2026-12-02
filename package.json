@@ -1,6 +1,6 @@
 {
   "name": "@bronystylecrazy/oxvelte",
-  "version": "0.2.0-fork.1",
+  "version": "0.2.0-fork.2",
   "private": true,
   "description": "Personal oxvelte fork with optional project-aware Svelte analysis.",
   "bin": {
@@ -8,6 +8,7 @@
   },
   "files": [
     "js/cli.mjs",
+    "js/cache.mjs",
     "js/config.mjs",
     "js/project.mjs",
     "js/template.mjs",

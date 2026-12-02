@@ -33,7 +33,7 @@ bun run pack:local
 
 The final command creates a local tarball containing the Rust binary for the
 current OS/architecture. Install that tarball into a project with
-`bun add -D /absolute/path/to/bronystylecrazy-oxvelte-0.2.0-fork.1.tgz`.
+`bun add -D /absolute/path/to/bronystylecrazy-oxvelte-0.2.0-fork.2.tgz`.
 No registry publication is needed. Build a separate tarball on Linux for
 Linux CI. CI artifacts for supported platforms are built by the GitHub workflow.
 
@@ -52,6 +52,30 @@ joint script/template scope. Structural rules (nesting, complexity, unused
 expressions, etc.) have a separate isolated-expression pass to avoid counting
 synthetic render wrappers. Script diagnostics other than unused variables
 should still come from ordinary oxlint.
+
+### Fast repeated linting
+
+Add `--cache` to either lint command for development:
+
+```sh
+bunx oxvelte lint src --components-only --compiler --oxlint-config .oxlintrc.json --cache
+bunx oxvelte lint src --typed-only --cache
+```
+
+The diagnostics cache uses content hashes rather than timestamps. The typed
+pass records TypeScript's resolved source files, extended tsconfigs and
+failed resolution paths, so changing an imported type or adding a previously
+missing module invalidates the cached result. Type-dependent diagnostics are
+never reused per file after a project change. Instead, unchanged Svelte-to-TS
+transforms are reused individually and a fresh shared TypeScript program is
+created. Automatic fixes bypass the diagnostics cache.
+
+The default cache directory is `node_modules/.cache/oxvelte` (or
+`.oxvelte-cache` without node_modules). It can be changed with
+`--cache-location <dir>`; `--cache-debug` prints hit/miss and transform counts.
+For custom rules that read non-source files outside the project, add repeated
+`--cache-dependency <path>` arguments or run uncached. CI may always omit
+`--cache` for a complete independent scan.
 
 ### Configuration
 

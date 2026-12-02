@@ -122,13 +122,22 @@ function isExternalRel(ts, checker, node) {
 }
 
 // Build precise symbol-based usage paths, including transformed template reads.
-function pathsFor(ts, checker, file, binding) {
-  const token = checker.getSymbolAtLocation(binding);
-  if (!token) return [];
-  const paths = [];
+function pathsForBindings(ts, checker, file, bindings) {
+  const names = new Set(),
+    targets = new Map(),
+    results = new Map();
+  for (const binding of bindings) {
+    const token = checker.getSymbolAtLocation(binding);
+    if (!token) continue;
+    names.add(binding.text);
+    targets.set(token, binding);
+    results.set(binding, []);
+  }
+  if (!targets.size) return results;
   visitTs(ts, file, (node) => {
-    if (!ts.isIdentifier(node) || node === binding || checker.getSymbolAtLocation(node) !== token)
-      return;
+    if (!ts.isIdentifier(node) || !names.has(node.text)) return;
+    const binding = targets.get(checker.getSymbolAtLocation(node));
+    if (!binding || node === binding) return;
     let current = node,
       parts = [];
     while (current.parent) {
@@ -144,9 +153,9 @@ function pathsFor(ts, checker, file, binding) {
       } else break;
       current = parent;
     }
-    paths.push(parts);
+    results.get(binding).push(parts);
   });
-  return paths;
+  return results;
 }
 
 function checkProps(project, file, node, component, report, options) {
@@ -168,19 +177,25 @@ function checkProps(project, file, node, component, report, options) {
   const paths = [];
   if (ts.isObjectBindingPattern(node.name)) {
     if (node.name.elements.length === 0 || node.name.elements.some((e) => e.dotDotDotToken)) return;
+    const usedPaths = pathsForBindings(
+      ts,
+      checker,
+      file,
+      node.name.elements.map((e) => e.name).filter(ts.isIdentifier),
+    );
     for (const element of node.name.elements) {
       const original = propertyName(ts, element.propertyName ?? element.name);
       if (!original) continue;
       // A destructured prop is declared-used even if its local binding is unused
       // (the separate no-unused-vars rule checks the binding).
       if (ts.isIdentifier(element.name)) {
-        const used = pathsFor(ts, checker, file, element.name);
+        const used = usedPaths.get(element.name) ?? [];
         if (used.length === 0) paths.push([original]);
         for (const p of used) paths.push([original, ...p]);
       } else paths.push([original]);
     }
   } else if (ts.isIdentifier(node.name)) {
-    paths.push(...pathsFor(ts, checker, file, node.name));
+    paths.push(...(pathsForBindings(ts, checker, file, [node.name]).get(node.name) ?? []));
   } else return;
 
   function check(type, prefix, usages, ancestors) {
@@ -233,6 +248,34 @@ function checkProps(project, file, node, component, report, options) {
   check(propsType, [], paths, new Set());
 }
 
+const navigationNames = new Set(["goto", "pushState", "replaceState"]);
+function navigationCandidates(ts, sourceFile) {
+  const locals = new Set(),
+    namespaces = new Set();
+  for (const statement of sourceFile.statements) {
+    if (
+      !ts.isImportDeclaration(statement) ||
+      !ts.isStringLiteral(statement.moduleSpecifier) ||
+      statement.moduleSpecifier.text !== "$app/navigation"
+    )
+      continue;
+    const bindings = statement.importClause?.namedBindings;
+    if (!bindings) continue;
+    if (ts.isNamespaceImport(bindings)) namespaces.add(bindings.name.text);
+    else
+      for (const specifier of bindings.elements) {
+        if (navigationNames.has((specifier.propertyName ?? specifier.name).text))
+          locals.add(specifier.name.text);
+      }
+  }
+  return (expression) =>
+    (ts.isIdentifier(expression) && locals.has(expression.text)) ||
+    (ts.isPropertyAccessExpression(expression) &&
+      ts.isIdentifier(expression.expression) &&
+      namespaces.has(expression.expression.text) &&
+      navigationNames.has(expression.name.text));
+}
+
 export function typedDiagnostics(project, requested, getConfig) {
   const { ts, checker, program, components } = project;
   const resolved = resolvedPathType(checker);
@@ -259,6 +302,9 @@ export function typedDiagnostics(project, requested, getConfig) {
       if (span) result.push(diagnostic(fileName, source, ...span, rule, message, level(rule)));
     };
     const navActive = level(NAV_RULE) !== "off" && !!resolved;
+    const propsActive = component && level(PROPS_RULE) !== "off";
+    if (!navActive && !propsActive) continue;
+    const isNavCandidate = navActive ? navigationCandidates(ts, sourceFile) : () => false;
     const navOptions = Array.isArray(config.rules?.[NAV_RULE])
       ? (config.rules[NAV_RULE][1] ?? {})
       : {};
@@ -266,10 +312,11 @@ export function typedDiagnostics(project, requested, getConfig) {
       ? (config.rules[PROPS_RULE][1] ?? {})
       : {};
     visitTs(ts, sourceFile, (node) => {
-      if (component && level(PROPS_RULE) !== "off")
-        checkProps(project, sourceFile, node, component, report, propsOptions);
+      if (propsActive) checkProps(project, sourceFile, node, component, report, propsOptions);
       if (!navActive || !ts.isCallExpression(node)) return;
-      const ref = importReference(ts, checker, node.expression);
+      const ref = isNavCandidate(node.expression)
+        ? importReference(ts, checker, node.expression)
+        : null;
       if (
         ref &&
         ref[0] === "$app/navigation" &&
@@ -294,7 +341,8 @@ export function typedDiagnostics(project, requested, getConfig) {
         !component ||
         navOptions.ignoreLinks ||
         !ts.isPropertyAccessExpression(node.expression) ||
-        node.expression.expression.getText(sourceFile) !== "svelteHTML" ||
+        !ts.isIdentifier(node.expression.expression) ||
+        node.expression.expression.text !== "svelteHTML" ||
         node.expression.name.text !== "createElement" ||
         !node.arguments[0] ||
         !ts.isStringLiteralLike(node.arguments[0]) ||
