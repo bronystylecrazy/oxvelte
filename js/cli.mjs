@@ -4,6 +4,7 @@ import path from "node:path";
 import os from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 import { collectFiles, effectiveConfig, readConfig } from "./config.mjs";
 import { prepareCache } from "./cache.mjs";
 import { createComponent, createProject, diagnostic, projectDependencies } from "./project.mjs";
@@ -12,8 +13,20 @@ import { compilerDiagnostics, suppressed, templateDiagnostics } from "./template
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const exe = process.platform === "win32" ? "oxvelte.exe" : "oxvelte";
-const binary =
-  process.env.OXVELTE_NATIVE ?? path.join(root, "bin", process.platform + "-" + process.arch, exe);
+const platform = process.platform + "-" + process.arch;
+const localBinary = path.join(root, "bin", platform, exe);
+function resolveNativeBinary() {
+  if (process.env.OXVELTE_NATIVE !== undefined) return process.env.OXVELTE_NATIVE;
+  if (fs.existsSync(localBinary)) return localBinary;
+  try {
+    const require = createRequire(import.meta.url);
+    const manifest = require.resolve("@connected/oxvelte-" + platform + "/package.json");
+    return path.join(path.dirname(manifest), exe);
+  } catch {
+    return localBinary;
+  }
+}
+const binary = resolveNativeBinary();
 
 function help() {
   console.log(`oxvelte lint [paths...] [options]
@@ -93,7 +106,11 @@ function parseArgs(argv) {
 function nativeArgs(command, args, cwd, capture = false) {
   if (!fs.existsSync(binary))
     throw new Error(
-      "Native binary unavailable: " + binary + ". Run bun run build:native or set OXVELTE_NATIVE.",
+      "Native binary unavailable: " +
+        binary +
+        ". Install the matching @connected/oxvelte-" +
+        platform +
+        " optional dependency, run bun run build:native, or set OXVELTE_NATIVE.",
     );
   const run = spawnSync(binary, [command, ...args], {
     cwd,

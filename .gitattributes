@@ -1,0 +1,2 @@
+# Parser snapshots use exact byte offsets; preserve recorded newlines on Windows.
+fixtures/parser/** text eol=lf

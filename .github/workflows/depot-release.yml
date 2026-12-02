@@ -60,7 +60,7 @@ jobs:
           path: bin/${{ matrix.platform }}/${{ matrix.binary }}
           if-no-files-found: error
 
-  publish:
+  pack:
     if: github.repository == 'bronystylecrazy/oxvelte'
     needs: [version, build]
     runs-on: ubuntu-latest
@@ -81,21 +81,37 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          registry-url: 'https://depot.cntt.app/npm/'
-          scope: '@connected'
-      - name: Pack the tested binaries
+      - name: Pack the tested binaries and launcher
         env:
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
         run: |
-          archive="$(node scripts/pack-depot.mjs "$RELEASE_VERSION" "$RUNNER_TEMP")"
-          echo "DEPOT_PACKAGE=$archive" >> "$GITHUB_ENV"
-          npm pack "$archive" --dry-run --ignore-scripts
+          node scripts/pack-depot.mjs "$RELEASE_VERSION" "$RUNNER_TEMP/depot-packages"
+          for archive in "$RUNNER_TEMP"/depot-packages/*.tgz; do
+            npm pack "$archive" --dry-run --ignore-scripts
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: depot-packages
+          path: ${{ runner.temp }}/depot-packages/*.tgz
+          if-no-files-found: error
+
+  publish:
+    if: github.repository == 'bronystylecrazy/oxvelte'
+    needs: [version, pack]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: depot-packages
+          path: ${{ runner.temp }}/depot-packages
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://depot.cntt.app/npm/'
+          scope: '@connected'
       - name: Publish to internal Depot only
         env:
           NODE_AUTH_TOKEN: ${{ secrets.DEPOT_NPM_TOKEN }}
-        run: |
-          if [[ -z "$NODE_AUTH_TOKEN" ]]; then
-            echo "::error::Missing repository secret DEPOT_NPM_TOKEN (a dedicated repository-scoped Depot service key)"
-            exit 1
-          fi
-          npm publish "$DEPOT_PACKAGE" --registry=https://depot.cntt.app/npm/ --access restricted --tag latest --ignore-scripts
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+        run: node scripts/publish-depot.mjs "$RELEASE_VERSION" "$RUNNER_TEMP/depot-packages"

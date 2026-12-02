@@ -117,11 +117,22 @@ Unverified fixes remain diagnostics rather than silently changing behavior.
 
 The fork stays public, while the npm package is published only to the
 authenticated Depot registry. Tag pushes build and test the Linux x64,
-macOS ARM64 and Windows x64 binaries, combine them into a single prebuilt
-`@connected/oxvelte` npm package, then publish the tag version.
+macOS ARM64 and Windows x64 binaries, then publish the tag version as four
+packages: a lightweight JS launcher and three native optional dependencies.
+
+| Package | Platform |
+|---|---|
+| `@connected/oxvelte` | JS launcher (install this only) |
+| `@connected/oxvelte-darwin-arm64` | macOS Apple Silicon |
+| `@connected/oxvelte-linux-x64` | Linux x64 |
+| `@connected/oxvelte-win32-x64` | Windows x64 |
+
+Each native dependency declares its OS and CPU; Bun installs only the matching
+package. Unsupported platforms can build locally or use `OXVELTE_NATIVE`.
+The launcher references the exact same version of all three native packages.
 
 The release job uses the repository secret `DEPOT_NPM_TOKEN`; use a dedicated
-Depot service key restricted to the `connected/oxvelte` npm repository, not a
+Depot service key restricted to these four npm repositories, not a
 personal or namespace-wide token. The workflow never runs on pull requests,
 and only the publish step gets the secret. The packaging script itself does
 not read credentials or send network requests.
@@ -133,7 +144,8 @@ git tag v0.2.0-fork.6
 git push origin v0.2.0-fork.6
 ```
 
-The version comes from the tag, and an existing version is not overwritten.
+The version comes from the tag; binaries publish before the launcher, and an
+existing version is never overwritten. Retries verify the same artifact bytes.
 For consumers with access to Depot, configure the `@connected` npm scope and
 install the package with Bun:
 
