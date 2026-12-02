@@ -37,7 +37,7 @@ export function suppressed(component, rule, line) {
   for (const node of comments(component)) {
     const text = node.data ?? node.value ?? "";
     const match = text.match(
-      /(?:eslint|oxlint)-(disable-next-line|disable-line|disable|enable)\b([^\n]*?)(?:\s+--.*)?$/,
+      /(?:eslint|oxlint|oxvelte)-(disable-next-line|disable-line|disable|enable)\b([^\n]*?)(?:\s+--.*)?$/,
     );
     if (!match) continue;
     const commentLine = component.source.slice(0, node.end).split("\n").length;
@@ -147,6 +147,7 @@ const unsafeVirtualRules = new Set([
   ...shapeRules,
   "no-undef",
   "perfectionist/sort-imports",
+  "local/sort-imports",
   "no-restricted-imports",
 ]);
 function virtualRules(rules, shape) {
@@ -242,6 +243,9 @@ export function templateDiagnostics(cwd, components, configFile) {
         rules: virtualRules(original.rules, shape),
         overrides: (original.overrides ?? []).map((o) => ({
           ...o,
+          files: o.files?.map((pattern) =>
+            pattern.endsWith(".svelte") ? pattern + ".__oxvelte.ts" : pattern,
+          ),
           rules: virtualRules(o.rules, shape),
         })),
         options: {

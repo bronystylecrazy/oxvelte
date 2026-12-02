@@ -158,6 +158,22 @@ describe("project-aware lint", () => {
     expect(results.some((d) => d.rule === "project/forbid-conditional-spread")).toBe(true);
   });
 
+  test("Svelte-only Oxc overrides also apply to virtual template expressions", () => {
+    write(
+      "component-override.json",
+      JSON.stringify({
+        categories: { correctness: "off" },
+        overrides: [{ files: ["**/*.svelte"], rules: { "no-nested-ternary": "error" } }],
+      }),
+    );
+    write("src/override.svelte", "<p>{true ? (false ? 'one' : 'two') : 'three'}</p>");
+    const results = runLint(
+      { "oxlint-config": "component-override.json", paths: ["src/override.svelte"] },
+      cwd,
+    );
+    expect(results.some((d) => d.rule === "no-nested-ternary")).toBe(true);
+  });
+
   test("structural template rules count original control flow, not render wrappers", () => {
     write(
       "shape.json",

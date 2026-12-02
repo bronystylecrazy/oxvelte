@@ -909,7 +909,12 @@ fn parse_range_token(token: &str) -> Option<(RangeOp, u8)> {
 #[derive(Debug)]
 enum Directive {
     /// Disable rules from this line until re-enabled.
-    DisableBlock { line: usize, rules: Vec<String> },
+    DisableBlock {
+        line: usize,
+        rules: Vec<String>,
+        span: Span,
+        oxvelte_disable: bool,
+    },
     /// Re-enable rules.
     EnableBlock { line: usize, rules: Vec<String> },
     /// Disable rules on the next line only.
@@ -918,9 +923,15 @@ enum Directive {
         rules: Vec<String>,
         span: Span,
         svelte_ignore: bool,
+        oxvelte_disable: bool,
     },
     /// Disable rules on this line only.
-    DisableLine { line: usize, rules: Vec<String> },
+    DisableLine {
+        line: usize,
+        rules: Vec<String>,
+        span: Span,
+        oxvelte_disable: bool,
+    },
 }
 
 /// Parse all ignore directives from source text.
@@ -948,6 +959,7 @@ fn parse_directives(source: &str) -> Vec<Directive> {
                         rules,
                         span: trimmed_span,
                         svelte_ignore: true,
+                        oxvelte_disable: false,
                     });
                 }
                 line_start += line.len() + 1;
@@ -969,6 +981,7 @@ fn parse_directives(source: &str) -> Vec<Directive> {
                         rules,
                         span: trimmed_span,
                         svelte_ignore: false,
+                        oxvelte_disable: *prefix == "oxvelte-disable-next-line",
                     });
                 }
             }
@@ -988,6 +1001,8 @@ fn parse_directives(source: &str) -> Vec<Directive> {
                             directives.push(Directive::DisableBlock {
                                 line: line_idx,
                                 rules,
+                                span: trimmed_span,
+                                oxvelte_disable: *prefix_base == "oxvelte",
                             });
                         }
                     }
@@ -1019,6 +1034,7 @@ fn parse_directives(source: &str) -> Vec<Directive> {
                         rules,
                         span: comment_span,
                         svelte_ignore: true,
+                        oxvelte_disable: false,
                     });
                 }
                 line_start += line.len() + 1;
@@ -1036,12 +1052,15 @@ fn parse_directives(source: &str) -> Vec<Directive> {
                         rules,
                         span: comment_span,
                         svelte_ignore: false,
+                        oxvelte_disable: *prefix_base == "oxvelte",
                     });
                 } else if let Some(rest) = comment.strip_prefix(dl.as_str()) {
                     let rules = parse_rule_list(rest.trim());
                     directives.push(Directive::DisableLine {
                         line: line_idx,
                         rules,
+                        span: comment_span,
+                        oxvelte_disable: *prefix_base == "oxvelte",
                     });
                 }
             }
@@ -1064,6 +1083,8 @@ fn parse_directives(source: &str) -> Vec<Directive> {
                             directives.push(Directive::DisableBlock {
                                 line: line_idx,
                                 rules,
+                                span: trimmed_span,
+                                oxvelte_disable: *prefix_base == "oxvelte",
                             });
                         }
                     }
@@ -1108,6 +1129,7 @@ fn extract_js_block_comment(s: &str) -> Option<&str> {
 
 /// Parse comma-separated rule names. Empty list means "all rules".
 fn parse_rule_list(s: &str) -> Vec<String> {
+    let s = s.split_once(" --").map_or(s, |(rules, _)| rules).trim();
     if s.is_empty() {
         return Vec::new();
     } // empty = all rules
@@ -1171,7 +1193,8 @@ fn filter_suppressed(
     report_unused_svelte_ignore: bool,
     active_rule_names: &[&'static str],
 ) -> Vec<LintDiagnostic> {
-    if diagnostics.is_empty() && !report_unused_svelte_ignore {
+    let report_unused_native = active_rule_names.contains(&"svelte/comment-directive");
+    if diagnostics.is_empty() && !report_unused_svelte_ignore && !report_unused_native {
         return diagnostics;
     }
 
@@ -1198,6 +1221,7 @@ fn filter_suppressed(
     };
 
     let mut used_directives = vec![false; directives.len()];
+    let mut used_rules = vec![std::collections::HashSet::new(); directives.len()];
     let mut kept = Vec::new();
 
     for diag in diagnostics {
@@ -1247,6 +1271,7 @@ fn filter_suppressed(
 
         if let Some(idx) = suppressed_by {
             used_directives[idx] = true;
+            used_rules[idx].insert(diag.rule_name);
         } else {
             kept.push(diag);
         }
@@ -1275,6 +1300,56 @@ fn filter_suppressed(
                 span: *span,
                 fix: None,
             });
+        }
+    }
+
+    if report_unused_native {
+        for (idx, dir) in directives.iter().enumerate() {
+            let (rules, span) = match dir {
+                Directive::DisableNextLine {
+                    rules,
+                    span,
+                    oxvelte_disable: true,
+                    ..
+                }
+                | Directive::DisableLine {
+                    rules,
+                    span,
+                    oxvelte_disable: true,
+                    ..
+                }
+                | Directive::DisableBlock {
+                    rules,
+                    span,
+                    oxvelte_disable: true,
+                    ..
+                } => (rules, span),
+                _ => continue,
+            };
+            if rules.is_empty() {
+                if !used_directives[idx] {
+                    kept.push(LintDiagnostic {
+                        rule_name: "svelte/comment-directive",
+                        message: "Unused oxvelte-disable directive.".to_string(),
+                        span: *span,
+                        fix: None,
+                    });
+                }
+                continue;
+            }
+            for rule in rules {
+                if !used_rules[idx]
+                    .iter()
+                    .any(|name| rule_matches(name, std::slice::from_ref(rule)))
+                {
+                    kept.push(LintDiagnostic {
+                        rule_name: "svelte/comment-directive",
+                        message: format!("Unused oxvelte-disable directive for {rule}."),
+                        span: *span,
+                        fix: None,
+                    });
+                }
+            }
         }
     }
 
@@ -1359,5 +1434,38 @@ where
         if let Some(a) = &ib.alternate {
             walk_alt(a, visitor);
         }
+    }
+}
+
+#[cfg(test)]
+mod native_directive_tests {
+    use super::*;
+    fn lint(source: &str) -> Vec<LintDiagnostic> {
+        let alloc = oxc::allocator::Allocator::default();
+        let parsed = crate::parser::parse(source, &alloc);
+        let config = crate::config::OxvelteConfig::parse(
+            r#"{"rules":{"svelte/comment-directive":"error","svelte/no-at-html-tags":"error"}}"#,
+        )
+        .unwrap();
+        Linter::configured(&config, false).lint_with_project_config(&parsed.ast, source, &config)
+    }
+
+    #[test]
+    fn used_native_disable_is_accepted() {
+        let source = "<!-- oxvelte-disable-next-line svelte/no-at-html-tags -- intentionally trusted -->\n{@html text}";
+        assert!(lint(source).is_empty());
+    }
+
+    #[test]
+    fn unused_native_disable_reports_each_rule() {
+        let source = "<!-- oxvelte-disable-next-line svelte/no-at-html-tags, svelte/no-inspect -- reason -->\n<p>text</p>";
+        let diagnostics = lint(source);
+        assert_eq!(
+            diagnostics
+                .iter()
+                .filter(|d| d.rule_name == "svelte/comment-directive")
+                .count(),
+            2
+        );
     }
 }
