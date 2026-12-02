@@ -37,8 +37,13 @@ jobs:
         include:
           - os: ubuntu-latest
             platform: linux-x64
+            binary: oxvelte
           - os: macos-latest
             platform: darwin-arm64
+            binary: oxvelte
+          - os: windows-latest
+            platform: win32-x64
+            binary: oxvelte.exe
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -52,7 +57,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.platform }}
-          path: bin/${{ matrix.platform }}/oxvelte
+          path: bin/${{ matrix.platform }}/${{ matrix.binary }}
           if-no-files-found: error
 
   publish:
@@ -69,6 +74,10 @@ jobs:
         with:
           name: release-darwin-arm64
           path: bin/darwin-arm64
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-win32-x64
+          path: bin/win32-x64
       - uses: actions/setup-node@v4
         with:
           node-version: '24'

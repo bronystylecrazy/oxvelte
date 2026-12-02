@@ -116,8 +116,8 @@ Unverified fixes remain diagnostics rather than silently changing behavior.
 ### Internal Depot releases
 
 The fork stays public, while the npm package is published only to the
-authenticated Depot registry. Tag pushes build and test the Linux x64 and
-macOS ARM64 binaries, combine them into a single prebuilt
+authenticated Depot registry. Tag pushes build and test the Linux x64,
+macOS ARM64 and Windows x64 binaries, combine them into a single prebuilt
 `@connected/oxvelte` npm package, then publish the tag version.
 
 The release job uses the repository secret `DEPOT_NPM_TOKEN`; use a dedicated
@@ -129,8 +129,8 @@ not read credentials or send network requests.
 To release a new version, tag a tested commit in **this fork**, for example:
 
 ```sh
-git tag v0.2.0-fork.5
-git push origin v0.2.0-fork.5
+git tag v0.2.0-fork.6
+git push origin v0.2.0-fork.6
 ```
 
 The version comes from the tag, and an existing version is not overwritten.
@@ -143,7 +143,7 @@ install the package with Bun:
 
 ```sh
 depot login
-bun add -D @connected/oxvelte@0.2.0-fork.4
+bun add -D @connected/oxvelte
 ```
 
 ### Compatibility status

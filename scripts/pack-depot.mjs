@@ -41,8 +41,12 @@ try {
     fs.mkdirSync(path.dirname(destination), { recursive: true });
     fs.copyFileSync(source, destination);
   }
-  for (const platform of ["darwin-arm64", "linux-x64"]) {
-    const file = path.join("bin", platform, "oxvelte");
+  for (const [platform, executable] of [
+    ["darwin-arm64", "oxvelte"],
+    ["linux-x64", "oxvelte"],
+    ["win32-x64", "oxvelte.exe"],
+  ]) {
+    const file = path.join("bin", platform, executable);
     const source = path.join(root, file);
     const binary = fs.readFileSync(source);
     if (binary.length < 1024) throw new Error("Missing or invalid binary: " + file);
@@ -56,6 +60,17 @@ try {
       (binary.readUInt32LE(0) !== 0xfeedfacf || binary.readUInt32LE(4) !== 0x0100000c)
     )
       throw new Error("Expected a macOS ARM64 Mach-O binary: " + file);
+    if (platform === "win32-x64") {
+      const pe = binary.readUInt32LE(0x3c);
+      if (
+        binary.readUInt16LE(0) !== 0x5a4d ||
+        pe > binary.length - 26 ||
+        binary.readUInt32LE(pe) !== 0x00004550 ||
+        binary.readUInt16LE(pe + 4) !== 0x8664 ||
+        binary.readUInt16LE(pe + 24) !== 0x20b
+      )
+        throw new Error("Expected a Windows x64 PE32+ executable: " + file);
+    }
     const destination = path.join(stage, file);
     fs.mkdirSync(path.dirname(destination), { recursive: true });
     fs.copyFileSync(source, destination);

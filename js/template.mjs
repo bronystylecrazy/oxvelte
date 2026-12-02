@@ -215,7 +215,11 @@ export function templateDiagnostics(cwd, components, configFile) {
         ".bin",
         process.platform === "win32" ? "oxlint.exe" : "oxlint",
       );
-    fs.symlinkSync(path.join(cwd, "node_modules"), path.join(root, "node_modules"), "dir");
+    fs.symlinkSync(
+      path.join(cwd, "node_modules"),
+      path.join(root, "node_modules"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
     const results = [];
     for (const shape of [false, true]) {
       // Skip the second run when the project hasn't enabled shape-sensitive rules.
@@ -229,7 +233,11 @@ export function templateDiagnostics(cwd, components, configFile) {
       const mode = shape ? "shape" : "semantic";
       const work = path.join(root, mode);
       fs.mkdirSync(work);
-      fs.symlinkSync(path.join(cwd, "node_modules"), path.join(work, "node_modules"), "dir");
+      fs.symlinkSync(
+        path.join(cwd, "node_modules"),
+        path.join(work, "node_modules"),
+        process.platform === "win32" ? "junction" : "dir",
+      );
       const config = {
         ...original,
         jsPlugins: shape

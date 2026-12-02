@@ -26,7 +26,11 @@ const write = (name, text) => {
 
 beforeAll(() => {
   cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "oxvelte-test-")));
-  fs.symlinkSync(path.join(repo, "node_modules"), path.join(cwd, "node_modules"), "dir");
+  fs.symlinkSync(
+    path.join(repo, "node_modules"),
+    path.join(cwd, "node_modules"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
   write("package.json", JSON.stringify({ type: "module", devDependencies: { svelte: "^5.0.0" } }));
   write(
     "tsconfig.json",
@@ -314,7 +318,11 @@ describe("content-addressed diagnostics cache", () => {
         `import type { ResolvedPathname } from '$app/types';
 export function destination(): ResolvedPathname { return '' as ResolvedPathname; }`,
       );
-      const relative = path.relative(path.join(cwd, "src"), helper).replace(/\.ts$/, ".js");
+      const relative = path
+        .relative(path.join(cwd, "src"), helper)
+        .split(path.sep)
+        .join("/")
+        .replace(/\.ts$/, ".js");
       write(
         "src/cache-typed.svelte",
         `<script lang="ts">import { destination } from '${relative}';</script><a href={destination()}>Go</a>`,
@@ -363,7 +371,11 @@ export function destination(): ResolvedPathname { return '' as ResolvedPathname;
     );
     try {
       const helper = path.join(outside, "new-dir", "helper.ts");
-      const relative = path.relative(path.join(cwd, "src"), helper).replace(/\.ts$/, ".js");
+      const relative = path
+        .relative(path.join(cwd, "src"), helper)
+        .split(path.sep)
+        .join("/")
+        .replace(/\.ts$/, ".js");
       write(
         "src/cache-missing.svelte",
         `<script lang="ts">import { destination } from '${relative}';</script><a href={destination()}>Go</a>`,
