@@ -113,6 +113,39 @@ compiler diagnostic. `--deny-warnings` makes warnings fail CI.
 overlapping spans, reparses each pass, and atomically replaces the file.
 Unverified fixes remain diagnostics rather than silently changing behavior.
 
+### Internal Depot releases
+
+The fork stays public, while the npm package is published only to the
+authenticated Depot registry. Tag pushes build and test the Linux x64 and
+macOS ARM64 binaries, combine them into a single prebuilt
+`@connected/oxvelte` npm package, then publish the tag version.
+
+The release job uses the repository secret `DEPOT_NPM_TOKEN`; use a dedicated
+Depot service key restricted to the `connected/oxvelte` npm repository, not a
+personal or namespace-wide token. The workflow never runs on pull requests,
+and only the publish step gets the secret. The packaging script itself does
+not read credentials or send network requests.
+
+To release a new version, tag a tested commit in **this fork**, for example:
+
+```sh
+git tag v0.2.0-fork.5
+git push origin v0.2.0-fork.5
+```
+
+The version comes from the tag, and an existing version is not overwritten.
+For consumers with access to Depot, configure the `@connected` npm scope and
+install the package with Bun:
+
+```ini
+@connected:registry=https://depot.cntt.app/npm/
+```
+
+```sh
+depot login
+bun add -D @connected/oxvelte@0.2.0-fork.4
+```
+
 ### Compatibility status
 
 This is a practical first implementation, not a claim of complete ESLint

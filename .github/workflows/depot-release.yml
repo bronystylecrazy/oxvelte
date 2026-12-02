@@ -1,0 +1,92 @@
+name: Release to Depot npm
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: depot-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    if: github.repository == 'bronystylecrazy/oxvelte'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - id: tag
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          version="${RELEASE_TAG#v}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Use a version tag such as v0.2.0-fork.5"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux-x64
+          - os: macos-latest
+            platform: darwin-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: oven-sh/setup-bun@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo test --locked
+      - run: bun install --frozen-lockfile
+      - run: bun run build:native
+      - run: bun test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: bin/${{ matrix.platform }}/oxvelte
+          if-no-files-found: error
+
+  publish:
+    if: github.repository == 'bronystylecrazy/oxvelte'
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-linux-x64
+          path: bin/linux-x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-darwin-arm64
+          path: bin/darwin-arm64
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://depot.cntt.app/npm/'
+          scope: '@connected'
+      - name: Pack the tested binaries
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          archive="$(node scripts/pack-depot.mjs "$RELEASE_VERSION" "$RUNNER_TEMP")"
+          echo "DEPOT_PACKAGE=$archive" >> "$GITHUB_ENV"
+          npm pack "$archive" --dry-run --ignore-scripts
+      - name: Publish to internal Depot only
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.DEPOT_NPM_TOKEN }}
+        run: |
+          if [[ -z "$NODE_AUTH_TOKEN" ]]; then
+            echo "::error::Missing repository secret DEPOT_NPM_TOKEN (a dedicated repository-scoped Depot service key)"
+            exit 1
+          fi
+          npm publish "$DEPOT_PACKAGE" --registry=https://depot.cntt.app/npm/ --access restricted --tag latest --ignore-scripts
