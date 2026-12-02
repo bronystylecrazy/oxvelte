@@ -201,6 +201,16 @@ enum RuleConfigSource<'a> {
 }
 
 impl RuleConfigSource<'_> {
+    fn explicitly_enabled(&self, rule_name: &str) -> bool {
+        match self {
+            Self::Project(config) => config
+                .rules
+                .get(rule_name)
+                .is_some_and(|entry| !entry.is_off()),
+            Self::Fixed(_) => false,
+        }
+    }
+
     fn for_rule(&self, rule_name: &str) -> RuleConfig {
         match self {
             Self::Fixed(config) => config.clone(),
@@ -609,7 +619,12 @@ impl Linter {
                 ScriptMode::Full => true,
                 ScriptMode::ScriptOnly => rule.applies_to_scripts(),
                 ScriptMode::SvelteModule => {
-                    rule.applies_to_scripts() || rule.applies_to_svelte_scripts()
+                    // Explicit project configuration is authoritative. The
+                    // synthetic module AST has an empty template, so rules that
+                    // inspect only templates naturally produce no diagnostics.
+                    rule.applies_to_scripts()
+                        || rule.applies_to_svelte_scripts()
+                        || config.explicitly_enabled(rule.name())
                 }
             };
             if !include {
@@ -1467,5 +1482,31 @@ mod native_directive_tests {
                 .count(),
             2
         );
+    }
+}
+
+#[cfg(test)]
+mod explicit_module_rule_tests {
+    use super::*;
+
+    #[test]
+    fn configured_rune_rules_are_not_skipped_on_svelte_modules() {
+        let config = crate::config::OxvelteConfig::parse(
+            r#"{"rules":{"svelte/no-inspect":"error","svelte/no-svelte-internal":"error"}}"#,
+        )
+        .unwrap();
+        let lint = Linter::configured(&config, false);
+        let diagnostics = lint.lint_svelte_script_with_project_config_and_path(
+            "import { x } from 'svelte/internal'; let count = $state(1); $inspect(count);",
+            true,
+            &config,
+            "module.svelte.ts",
+        );
+        assert!(diagnostics
+            .iter()
+            .any(|d| d.rule_name == "svelte/no-inspect"));
+        assert!(diagnostics
+            .iter()
+            .any(|d| d.rule_name == "svelte/no-svelte-internal"));
     }
 }

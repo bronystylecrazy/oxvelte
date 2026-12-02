@@ -33,7 +33,7 @@ bun run pack:local
 
 The final command creates a local tarball containing the Rust binary for the
 current OS/architecture. Install that tarball into a project with
-`bun add -D /absolute/path/to/bronystylecrazy-oxvelte-0.2.0-fork.3.tgz`.
+`bun add -D /absolute/path/to/bronystylecrazy-oxvelte-0.2.0-fork.4.tgz`.
 No registry publication is needed. Build a separate tarball on Linux for
 Linux CI. CI artifacts for supported platforms are built by the GitHub workflow.
 

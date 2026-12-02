@@ -1,6 +1,6 @@
 {
   "name": "@bronystylecrazy/oxvelte",
-  "version": "0.2.0-fork.3",
+  "version": "0.2.0-fork.4",
   "private": true,
   "description": "Personal oxvelte fork with optional project-aware Svelte analysis.",
   "bin": {
