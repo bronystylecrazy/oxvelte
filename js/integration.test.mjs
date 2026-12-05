@@ -178,6 +178,35 @@ describe("project-aware lint", () => {
     expect(results.some((d) => d.rule === "no-nested-ternary")).toBe(true);
   });
 
+  test.skipIf(process.platform === "win32")(
+    "reads the oxlint report from a file, so a report larger than a pipe buffer is not cut short",
+    () => {
+      const oxlint = write(
+        "report-only-to-a-file.sh",
+        `#!/bin/sh
+if [ -f /dev/stdout ]; then
+  printf '{ "diagnostics": [] }'
+else
+  printf '{ "diagnostics": [{"message": "cut sh'
+fi
+`,
+      );
+      fs.chmodSync(oxlint, 0o755);
+      write("piped.json", JSON.stringify({ categories: { correctness: "off" } }));
+      write("src/piped.svelte", "<p>{1 + 1}</p>");
+      const previous = process.env.OXVELTE_OXLINT;
+      process.env.OXVELTE_OXLINT = oxlint;
+      try {
+        expect(runLint({ "oxlint-config": "piped.json", paths: ["src/piped.svelte"] }, cwd)).toEqual(
+          [],
+        );
+      } finally {
+        if (previous === undefined) delete process.env.OXVELTE_OXLINT;
+        else process.env.OXVELTE_OXLINT = previous;
+      }
+    },
+  );
+
   test("structural template rules count original control flow, not render wrappers", () => {
     write(
       "shape.json",

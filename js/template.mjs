@@ -278,18 +278,32 @@ export function templateDiagnostics(cwd, components, configFile) {
       if (!virtual.size) continue;
       const cfg = path.join(work, "oxlint.json");
       fs.writeFileSync(cfg, JSON.stringify(config));
-      const run = spawnSync(binary, ["-c", cfg, "--format", "json", ...virtual.keys()], {
-        cwd: work,
-        encoding: "utf8",
-        maxBuffer: 64 * 1024 * 1024,
-      });
-      if (run.error || !run.stdout)
-        throw new Error("oxlint failed: " + (run.error?.message ?? run.stderr));
+      // oxlint writes its report to a file: under Bun it drops whatever does not fit a
+      // pipe's buffer when the reader is slow, which truncated large reports on busy machines.
+      const report = path.join(root, mode + "-oxlint-output.json");
+      const reportFile = fs.openSync(report, "w");
+      let run;
+      try {
+        run = spawnSync(binary, ["-c", cfg, "--format", "json", ...virtual.keys()], {
+          cwd: work,
+          encoding: "utf8",
+          stdio: ["ignore", reportFile, "pipe"],
+          maxBuffer: 64 * 1024 * 1024,
+        });
+      } finally {
+        fs.closeSync(reportFile);
+      }
+      const stdout = fs.readFileSync(report, "utf8");
+      const ended = run.signal ? "stopped by " + run.signal : "exit code " + run.status;
+      if (run.error || !stdout)
+        throw new Error("oxlint failed (" + ended + "): " + (run.error?.message ?? run.stderr));
       let output;
       try {
-        output = JSON.parse(run.stdout);
+        output = JSON.parse(stdout);
       } catch {
-        throw new Error("Invalid oxlint output: " + run.stdout.slice(0, 1000) + " " + run.stderr);
+        throw new Error(
+          "Invalid oxlint output (" + ended + "): " + stdout.slice(0, 1000) + " " + run.stderr,
+        );
       }
       for (const d of output.diagnostics ?? []) {
         if (!d.filename) continue;
