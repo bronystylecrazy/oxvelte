@@ -16,7 +16,7 @@ if (
   throw new Error("Invalid release version");
 if (!process.env.NODE_AUTH_TOKEN) throw new Error("Missing DEPOT_NPM_TOKEN repository secret");
 
-for (const suffix of ["darwin-arm64", "linux-x64", "win32-x64", ""]) {
+for (const suffix of ["darwin-arm64", "linux-arm64", "linux-x64", "win32-x64", ""]) {
   const name = "@connected/oxvelte" + (suffix ? "-" + suffix : "");
   const archive = path.join(dir, name.replace("@", "").replace("/", "-") + "-" + version + ".tgz");
   const expected =

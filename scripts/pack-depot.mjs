@@ -16,9 +16,12 @@ if (!version || !semver.test(version))
 
 const platforms = [
   ["darwin", "arm64", "oxvelte"],
+  ["linux", "arm64", "oxvelte"],
   ["linux", "x64", "oxvelte"],
   ["win32", "x64", "oxvelte.exe"],
 ];
+// ELF e_machine and display name of each Linux architecture above.
+const linuxMachines = { arm64: [183, "ARM64"], x64: [62, "x64"] };
 const registry = "https://depot.cntt.app/npm/";
 const repository = {
   type: "git",
@@ -59,14 +62,16 @@ function pack(manifest, files) {
 function validateBinary(source, platform, arch) {
   const binary = fs.readFileSync(source);
   if (binary.length < 1024) throw new Error("Missing or invalid binary: " + source);
-  if (
-    platform === "linux" &&
-    (binary.readUInt32BE(0) !== 0x7f454c46 ||
+  if (platform === "linux") {
+    const [machine, label] = linuxMachines[arch];
+    if (
+      binary.readUInt32BE(0) !== 0x7f454c46 ||
       binary[4] !== 2 ||
       binary[5] !== 1 ||
-      binary.readUInt16LE(18) !== 62)
-  )
-    throw new Error("Expected a Linux x64 ELF binary: " + source);
+      binary.readUInt16LE(18) !== machine
+    )
+      throw new Error("Expected a Linux " + label + " ELF binary: " + source);
+  }
   if (
     platform === "darwin" &&
     (binary.readUInt32LE(0) !== 0xfeedfacf || binary.readUInt32LE(4) !== 0x0100000c)

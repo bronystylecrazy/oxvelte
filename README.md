@@ -117,22 +117,24 @@ Unverified fixes remain diagnostics rather than silently changing behavior.
 
 The fork stays public, while the npm package is published only to the
 authenticated Depot registry. Tag pushes build and test the Linux x64,
-macOS ARM64 and Windows x64 binaries, then publish the tag version as four
-packages: a lightweight JS launcher and three native optional dependencies.
+Linux ARM64, macOS ARM64 and Windows x64 binaries, then publish the tag
+version as five packages: a lightweight JS launcher and four native optional
+dependencies.
 
 | Package | Platform |
 |---|---|
 | `@connected/oxvelte` | JS launcher (install this only) |
 | `@connected/oxvelte-darwin-arm64` | macOS Apple Silicon |
+| `@connected/oxvelte-linux-arm64` | Linux ARM64 |
 | `@connected/oxvelte-linux-x64` | Linux x64 |
 | `@connected/oxvelte-win32-x64` | Windows x64 |
 
 Each native dependency declares its OS and CPU; Bun installs only the matching
 package. Unsupported platforms can build locally or use `OXVELTE_NATIVE`.
-The launcher references the exact same version of all three native packages.
+The launcher references the exact same version of all four native packages.
 
 The release job uses the repository secret `DEPOT_NPM_TOKEN`; use a dedicated
-Depot service key restricted to these four npm repositories, not a
+Depot service key restricted to these five npm repositories, not a
 personal or namespace-wide token. The workflow never runs on pull requests,
 and only the publish step gets the secret. The packaging script itself does
 not read credentials or send network requests.
